@@ -30,7 +30,7 @@ import pandas as pd
 import requests
 from scipy.optimize import brentq
 
-from core.types import Match
+from core.data_types import Match
 
 BASE_URL = "https://www.football-data.co.uk/mmz4281"
 DIVISION = "E0"            # E0 = Premier League, E1 = Championship, ...

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from core.types import Match
+from core.data_types import Match
 
 BASE_URL = "https://www.fotmob.com/api/data"
  

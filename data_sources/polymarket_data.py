@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from core.types import Quote
+from core.data_types import Quote
 
 GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/events"
 

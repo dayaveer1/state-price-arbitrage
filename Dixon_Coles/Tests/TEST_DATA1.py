@@ -1,6 +1,6 @@
 import numpy as np
 from scipy.stats import poisson
-from core.types import Match
+from core.data_types import Match
 
 TRUE_PARAMS = {
     "homeAdv": 0.30,

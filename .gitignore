@@ -4,3 +4,7 @@ __pycache__/
 venv/
 .env
 .vscode/
+
+# Pipeline data
+data_sources/VM_data/raw/
+data_sources/VM_data/clean/

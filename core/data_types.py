@@ -46,3 +46,4 @@ class Quote(NamedTuple):
     ask: float
     bidSize: float = 1.00
     askSize: float = 1.00
+

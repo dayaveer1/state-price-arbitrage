@@ -12,7 +12,7 @@ strictly positive. This creates a risk-less profit.
 import numpy as np
 from scipy.optimize import linprog
 from typing import NamedTuple
-from core.types import Quote
+from core.data_types import Quote
 
 class ArbResult(NamedTuple):
     """Outcome of an arbitrage search.
