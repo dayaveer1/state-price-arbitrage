@@ -5,38 +5,25 @@ data_sources/VM_data/clean/markets_parsed.parquet
 
 import pandas as pd
 import numpy as np
-from pathlib import Path
 import re
 
-from core.tools import divider
+from data_sources.VM_data.config import UNIC, TIDY
 
-# Set start date
-# Only one token per market was recorded pre 17 Nob 13:56, this is now
-# filtered out
-START = pd.Timestamp("2026-11-17 14:00")
-
-# Get file locations for raw, unpacked data, and tidy data
-VM   = Path(r"data_sources\VM_data") 
-RAW  = VM   / "raw"
-UNIV = RAW  / "universe.jsonl"
-PARQ = RAW  / "parquet"
-DONE = PARQ / "_done"
-TIDY = VM   / "clean"
-TOKS = TIDY / "Tokens.parquet"
-UNIC = TIDY / "universe_clean.parquet"
-
-# Retrieve recorded data
-files  = sorted(DONE.glob("*.json"))
-univ   = pd.read_json(UNIV, lines=True, dtype={"asset_id": str})
-tokens = pd.read_parquet(TOKS, engine="pyarrow")
+# Retrieve clean universe data
 U = pd.read_parquet(UNIC, engine="pyarrow")
 
+#
+# Merge the 2-token markets into one row each
+#
+
+# Get 0s
 tok0 = U[U["outcome_index"] == 0]
 tok0 = tok0.rename(columns = {
     "asset_id": "token0_id",
     "outcome": "token0_outcome"
 })
 
+# Get 1s
 tok1 = U[U["outcome_index"] == 1]
 tok1 = tok1[["condition_id", "asset_id", "outcome"]]
 tok1 = tok1.rename(columns = {
@@ -44,40 +31,54 @@ tok1 = tok1.rename(columns = {
     "outcome": "token1_outcome"
 })
 
+# Merge when they have the same condition id (the same market)
 M = tok0.merge(tok1, on="condition_id")
 
+
+# Map the earliest "first_seen_utc" from the tokens to the market
 per_mark_min = U.groupby("condition_id")["first_seen_ns"].min()
 M["first_seen_utc"] = pd.to_datetime(M["condition_id"].map(per_mark_min), unit="ns", utc=True)
-print(f"\n\nCondition ID unique: {M["condition_id"].is_unique}")
 
-print(M.columns)
 
-print("\n\nMarket name endings:")
-has_dash = M["event_title"].str.contains(" - ", regex=False)
-endings = M.loc[has_dash, "event_title"].str.rsplit(" - ", n=1).str[1]
-print(endings.value_counts().head(30))
+# Check condition ID unique
+assert M["condition_id"].is_unique, "Condition IDs are not unique"
 
+
+#
+# Extract event group and team names from event title 
+# 
+
+# Suffixes for different event groups
 SUFFIXES = ["More Markets", "Exact Score", "Player Props",
             "Halftime Result", "Total Corners", "First Team to Score"]
 
+# Move suffixes from event_title into event_group
 title = M["event_title"]
 M["event_group"] = None
 for suf in SUFFIXES:
     ends = title.str.endswith(" - " + suf)
-    M.loc[ends, "event_group"] = suf
-    title = title.str.removesuffix(" - " + suf)
+    M.loc[ends, "event_group"] = suf              # add to event_group
+    title = title.str.removesuffix(" - " + suf)   # strip from title
 
+# Extract team names
 teams = title.str.split(" vs. ", n=1, expand=True)
 M["home"] = teams[0]
 M["away"] = teams[1]
 
+# Remove rows with no "vs" in the title
 bad = M["away"].isna()
-print(f"\nTitles without ' vs. ': {bad.sum()}")
-print(M.loc[bad, ["event_title", "tags"]].drop_duplicates("event_title").head(20))
+n_in = len(M)
+n_futures = bad.sum()
 M = M[~bad].copy()
 
-NUM = re.compile(r"\d+(?:\.\d+)?")
 
+#
+# Extract market type and parameters
+#
+
+# For each question we replace the home and away team names with H/A
+# and return all numbers in the question in order
+NUM = re.compile(r"\d+(?:\.\d+)?")
 def template(row):
     q = row["question"]
     # Replace the longer name first, in case one team name contains the other
@@ -89,10 +90,10 @@ def template(row):
     return (NUM.sub("{N}", q), numbers)
 
 template_nums = M.apply(template, axis=1)
-M["template"] = template_nums.str[0]
-nums          = template_nums.str[1]
-print(M["template"].value_counts().head(40))
+M["template"] = template_nums.str[0]  # Save the template question
+nums          = template_nums.str[1]  # Save any numbers to be saved in exact score & line
 
+# Map the template question to a usable format
 # template: (market_type, period, team_side)
 TEMPLATES = {
     # Exact score
@@ -144,36 +145,41 @@ TEMPLATES = {
     "{H} vs. {A}: {A} O/U {N} Corners":               ("corners", "FT", "A"),
 }
 
+# Apply and save the results
 type_period_team = M["template"].map(TEMPLATES)
 M["market_type"] = type_period_team.str[0]
 M["period"]      = type_period_team.str[1]
-
 team             = type_period_team.str[2]
-M["team_side"] = team
+M["team_side"] = team   # Saves the side that the market applies to where applicable (e.g. {home} scores first )
 M["team"] = np.select([team=="H", team=="A"], [M["home"], M["away"]], default=None)
 
+# Set the data for player prop events (e.g. Ronaldo to score?)
 M.loc[M["event_group"] == "Player Props", ["market_type", "period"]] = ["player_prop", "FT"]
 
+# Set any extra market types to "other"
 other = M["market_type"].isna()
 M.loc[other, ["market_type", "period"]] = ["other", "FT"]
 
-print("\n\nMarket Types")
-print(M["market_type"].value_counts().head(40))
-
-
+# Store the numeric part of the market
 M["line"] = pd.to_numeric(nums.str[-1])
 M.loc[M["market_type"] == "spread", "line"] *= -1
 M.loc[~M["market_type"].isin(["total", "team_total", "spread", "corners"]), "line"] = np.nan
 
-
+# Special case: store the market's score for exact goal markets
 M["home_goals"] = np.where(M["market_type"] == "exact_score", pd.to_numeric(nums.str[0]), np.nan)
 M["away_goals"] = np.where(M["market_type"] == "exact_score", pd.to_numeric(nums.str[1]), np.nan)
 
-print(M.groupby("market_type")[["line", "home_goals", "away_goals"]].describe())
 
+# Save relevent columns to parquet
 MARKETS = M[["condition_id", "event_id", "event_title", "event_group", 
             "home", "away", "question", "template", "market_type", 
             "period", "team_side", "team", "line", "home_goals", 
             "away_goals", "token0_id", "token0_outcome", "token1_id", 
             "token1_outcome", "first_seen_utc"]]
 MARKETS.to_parquet(TIDY / "markets_parsed.parquet")
+
+
+# Print summary
+n_other = (MARKETS["market_type"] == "other").sum()
+print(f"markets_parsed.parquet: {len(MARKETS):,} of {n_in:,} markets "
+      f"(dropped {n_futures:,} futures), {n_other:,} unmatched -> \"other\"")
