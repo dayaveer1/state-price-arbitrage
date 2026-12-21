@@ -14,7 +14,7 @@ import json
 from core.tools import divider
 
 # Set start date
-# Only one token per market was recorded pre 17 Nob 13:56, this is now
+# Only one token per market was recorded pre 17 Nov 13:56, this is now
 # filtered out
 START = pd.Timestamp("2026-11-17 14:00")
 

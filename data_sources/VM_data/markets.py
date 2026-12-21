@@ -7,7 +7,7 @@ import pandas as pd
 import numpy as np
 import re
 
-from data_sources.VM_data.config import UNIC, TIDY
+from data_sources.VM_data.config import UNIC, MRKT_PRSD
 
 # Retrieve clean universe data
 U = pd.read_parquet(UNIC, engine="pyarrow")
@@ -176,7 +176,7 @@ MARKETS = M[["condition_id", "event_id", "event_title", "event_group",
             "period", "team_side", "team", "line", "home_goals", 
             "away_goals", "token0_id", "token0_outcome", "token1_id", 
             "token1_outcome", "first_seen_utc"]]
-MARKETS.to_parquet(TIDY / "markets_parsed.parquet")
+MARKETS.to_parquet(MRKT_PRSD)
 
 
 # Print summary

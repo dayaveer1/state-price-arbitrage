@@ -2,7 +2,7 @@
 
 '''
 import pandas as pd
-from data_sources.VM_data.config import DONE, START
+from data_sources.VM_data.config import DONE, START, RAW, full_hours
 
 
 #
@@ -55,4 +55,3 @@ def check_missing_data():
             print(f"\nMissing files from {sf}:")
             print(*missing)
 
-            
