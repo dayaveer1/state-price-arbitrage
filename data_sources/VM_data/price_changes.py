@@ -1,70 +1,33 @@
-""" Builds the clean price_changes file and saves it to
-data_sources/VM_data/clean/price_changes.parquet
+"""Builds the clean price change files.
 
+Reads the raw hourly price_change parquet files from START onwards and keeps
+only rows for markets in markets.parquet, and only for each market's
+outcome-0 token. The outcome-1 token's book mirrors the outcome-0 book, so
+it can be worked out from it.
+
+Writes one file per UTC hour (by receive time) to
+data_sources/VM_data/clean/price_change_clean/<YYYYMMDDTHH>.parquet, sorted by ts.
+
+Columns:
+    ts            receive time (recv_ns), UTC
+    src_ts        exchange timestamp (src_ts_ms), UTC
+    condition_id  market id (categorical)
+    side          "bid" (BUY) or "ask" (SELL)
+    price_tick    price in 0.001 units, int16, 0 to 1000
+    size          new size at that price level
 """
 
 import pandas as pd
 import numpy as np
-from pathlib import Path
-import requests
-import time
 from tqdm import tqdm
-import json
 
-from core.tools import divider
-
-# Set start date
-# Only one token per market was recorded pre 17 Nob 13:56, this is now
-# filtered out
-START = pd.Timestamp("2026-11-17 14:00")
-
-# Get file locations for raw, unpacked data, and tidy data
-VM   = Path(r"data_sources\VM_data") 
-RAW  = VM   / "raw"
-UNIV = RAW  / "universe.jsonl"
-GAMM = RAW  / "gamma_events.json"
-PARQ = RAW  / "parquet"
-PX_C = PARQ / "price_change"
-DONE = PARQ / "_done"
-BOOK = PARQ / "books"
-OTHE = PARQ / "other"
-TIDY = VM   / "clean"
-TOKS = TIDY / "Tokens.parquet"
-UNIC = TIDY / "universe_clean.parquet"
-MRKT = TIDY / "markets.parquet"
-MATC = TIDY / "matches.parquet"
-PX_C_CLEAN = TIDY / "price_change_clean"
-
-# Retrieve recorded data
-# univ   = pd.read_json(UNIV, lines=True, dtype={"asset_id": str})
-tokens = pd.read_parquet(TOKS, engine="pyarrow")
-# U = pd.read_parquet(UNIC, engine="pyarrow")
-markets = pd.read_parquet(MRKT, engine="pyarrow")
-# matches = pd.read_parquet(MATC, engine="pyarrow")
-# books = pd.read_parquet(BOOK, engine="pyarrow")
+from data_sources.VM_data.config import START, TOKS, MRKT, PX_C, PX_C_CLEAN
 
 
-# Use 20261118T15 as example
-# print("Loading 2026-11-18 15:00\n")
-# px_c = pd.read_parquet(PX_C / "20261118T15.parquet")
-
-# px_c["recv_ns"] = pd.to_datetime(px_c["recv_ns"], unit="ns", utc=True)
-# print(f"Min recv: {px_c["recv_ns"].min()}")
-# print(f"Max recv: {px_c["recv_ns"].max()}")
-
-# print()
-
-# px_c["src_ts_ms"] = pd.to_datetime(px_c["src_ts_ms"], unit="ms", utc=True)
-# print(f"Min src_ts: {px_c["src_ts_ms"].min()}")
-# print(f"Max src_ts: {px_c["src_ts_ms"].max()}")
-
-# print(px_c.columns)
-
-keep_ids = set(tokens.loc[tokens["outcome_index"] == 0, "asset_id"])
-market_ids = set(markets["condition_id"])
-cat = pd.CategoricalDtype(sorted(markets["condition_id"]))
-
-def load_one(f):
+# 
+# Load the price changes for a single hour
+# 
+def load_one(f, keep_ids, market_ids, cat):
     df = pd.read_parquet(f, engine="pyarrow", 
                          columns=["asset_id", "market", "recv_ns", "src_ts_ms", 
                                   "side", "price", "size"])
@@ -73,49 +36,70 @@ def load_one(f):
     df["market"] = df["market"].astype(cat)
     return df.drop(columns="asset_id")
 
+
+# Retrieve recorded data
+tokens = pd.read_parquet(TOKS, engine="pyarrow")
+markets = pd.read_parquet(MRKT, engine="pyarrow")
+
+
+# 
+# Filter and store price changes
+#
+
+# Only keep the price changes for the 0 token
+# The 1 token has symmetrical changes which can be calculated from the 0 
+keep_ids = set(tokens.loc[tokens["outcome_index"] == 0, "asset_id"])
+
+# The IDs that we care about
+market_ids = set(markets["condition_id"]) 
+cat = pd.CategoricalDtype(sorted(markets["condition_id"])) # Categorical data type used for efficiency
+
+# Load the files one by one and extract price changes for relevent IDs
 P = pd.concat(
-    [load_one(f) for f in tqdm(sorted(PX_C.glob("*.parquet"))) if pd.to_datetime(f.stem, format="%Y%m%dT%H") >= START],
+    [
+        load_one(f, keep_ids, market_ids, cat) 
+        for f in tqdm(sorted(PX_C.glob("*.parquet"))) 
+        if pd.to_datetime(f.stem, format="%Y%m%dT%H") >= START
+    ],
     ignore_index=True
 )
-print("\n\nMEMORY USAGE")
-print(P.memory_usage(deep=True).sum() / 1e9)
-print("\n\n")
 
-print(P.head())
 
-print("\n\n")
+# Write prices as an integer tick unit
+ticks = P["price"]*1000
+p = ticks.round()
+assert np.allclose(ticks, p, 0, 1e-3),    "Some tick prices are indeterminate"
+assert ( (0 <= p) & (p <= 1000) ).all(), "Some tick prices are not in range"
+P["price_tick"] = p.astype("int16")
 
-print(f"Rows: {len(P)}")
 
-P["price_tick"] = (P["price"]*1000).round().astype("int16")
+# Change the naming convention for side
 P["side"] = P["side"].map({"SELL": "ask", "BUY": "bid"})
 
-P["ts"] = pd.to_datetime(P["recv_ns"], unit="ns", utc=True)
-print(f"Each price update occurs singularly: {P["ts"].is_unique}")
+assert P["side"].notna().all(), "Some sides are corrupted"
 
+# Normalise time
+P["ts"] = pd.to_datetime(P["recv_ns"], unit="ns", utc=True)
 P["src_ts"] = pd.to_datetime(P["src_ts_ms"], unit="ms", utc=True)
+
+
+# Match naming across tables 
 P = P.rename(columns={"market": "condition_id"})
 
+# Save relevent columns and sort by time (received)
 price_changes = P[["ts", "src_ts", "condition_id", "side", "price_tick", "size"]].sort_values("ts", kind="stable")
 
+# Check all data is after the START timestamp
+start_utc = START.tz_localize('UTC')
+assert price_changes["ts"].min() >= start_utc, "Pre-START data found"
+
+# Store price changes by hour
 for hour, chunk in price_changes.groupby(price_changes["ts"].dt.floor("h")):
-    chunk["condition_id"] = chunk["condition_id"].cat.remove_unused_categories()
+    chunk = chunk.assign(condition_id = chunk["condition_id"].cat.remove_unused_categories())
     name = hour.strftime("%Y%m%dT%H") + ".parquet"
     chunk.to_parquet(PX_C_CLEAN / name, index=False)
 
-pc_files = list(PX_C_CLEAN.glob("*.parquet"))
-print(f"\n\nNumber of files: {len(pc_files)}")
-total_rows = 0
-for f in pc_files:
-    PC = pd.read_parquet(f, engine="pyarrow")
-    total_rows += len(PC)
-    ts_start = pd.to_datetime(f.stem, format="%Y%m%dT%H", utc=True)
-    if (PC["ts"].dt.floor("h") != ts_start).any():
-        print(f"File {ts_start} is not contained within hour")
-        break
-    if not PC["ts"].is_monotonic_increasing:
-        print(f"File {ts_start} is not monotonically increasing")
-        break
-print("done")
-print()
-print(f"Total rows: {total_rows}")
+# Summary
+n_files = price_changes["ts"].dt.floor("h").nunique()
+print(f"price_changes: {len(price_changes):,} rows written "
+      f"across {n_files} hourly files to {PX_C_CLEAN}")
